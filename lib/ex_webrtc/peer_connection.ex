@@ -2099,6 +2099,9 @@ defmodule ExWebRTC.PeerConnection do
       # Infer our role from the remote role, but maintain a role once set.
       # Chrome in particular refuses to change roles and will fail setting
       # the remote description.
+      # First-SRD case picks :active whenever remote allows it (:actpass or
+      # :passive); this is required for GStreamer whepclientsrc, which sends
+      # actpass but does not initiate DTLS.
       dtls_role =
         cond do
           state.dtls_role != :new -> state.dtls_role
@@ -2260,6 +2263,12 @@ defmodule ExWebRTC.PeerConnection do
   end
 
   # See: https://www.w3.org/TR/webrtc/#ref-for-dfn-icerole-1
+  # If an explicit ice_role is configured, use that override instead of the computed role.
+  defp set_ice_role(%{config: %{ice_role: role}} = state, _desc_origin, _type, _ice_lite)
+       when role in [:controlling, :controlled] do
+    :ok = state.ice_transport.set_role(state.ice_pid, role)
+  end
+
   defp set_ice_role(state, :local, :offer, false) do
     :ok = state.ice_transport.set_role(state.ice_pid, :controlling)
   end
@@ -2561,8 +2570,15 @@ defmodule ExWebRTC.PeerConnection do
     end
   end
 
-  defp maybe_connect_sctp(%{current_remote_desc: {:answer, sdp}} = state) do
-    has_channel? = Enum.any?(sdp.media, &SDPUtils.data_channel?(&1))
+  defp maybe_connect_sctp(state) do
+    answer =
+      case state do
+        %{current_local_desc: {:answer, desc}} -> desc
+        %{current_remote_desc: {:answer, desc}} -> desc
+        _ -> nil
+      end
+
+    has_channel? = answer != nil and Enum.any?(answer.media, &SDPUtils.data_channel?(&1))
     connected? = state.dtls_state == :connected
 
     if has_channel? and connected? do
@@ -2573,8 +2589,6 @@ defmodule ExWebRTC.PeerConnection do
       state
     end
   end
-
-  defp maybe_connect_sctp(state), do: state
 
   defp handle_rtcp_packet(state, %ExRTCP.Packet.ReceiverReport{} = report) do
     if :rtcp_reports in state.config.features do
