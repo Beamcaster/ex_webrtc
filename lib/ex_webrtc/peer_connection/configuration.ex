@@ -711,21 +711,44 @@ defmodule ExWebRTC.PeerConnection.Configuration do
 
         other ->
           fbs = Enum.filter(sdp_codec.rtcp_fbs, &(&1 in other.rtcp_fbs))
-          # Clear useinbandfec for Opus: we never send FEC packets, and echoing
-          # useinbandfec=1 from the remote offer causes GStreamer to insert an
-          # rtpulpfecdec element in its receive pipeline which fails caps negotiation.
-          codec =
-            if String.downcase(sdp_codec.mime_type) == "audio/opus" and
-                 sdp_codec.sdp_fmtp_line != nil do
-              fmtp = %{sdp_codec.sdp_fmtp_line | useinbandfec: false}
-              %{sdp_codec | rtcp_fbs: fbs, sdp_fmtp_line: fmtp}
-            else
-              %{sdp_codec | rtcp_fbs: fbs}
-            end
+          fmtp = negotiated_fmtp(sdp_codec, other)
+          codec = %{sdp_codec | rtcp_fbs: fbs, sdp_fmtp_line: fmtp}
 
           [codec]
       end
     end)
+  end
+
+  # Build the negotiated sdp_fmtp_line for one intersected codec.
+  # `sdp_codec` carries the offerer's fmtp; `other` carries the answerer's.
+  defp negotiated_fmtp(sdp_codec, other) do
+    offer_fmtp = sdp_codec.sdp_fmtp_line
+    answer_fmtp = other.sdp_fmtp_line
+
+    cond do
+      # Clear useinbandfec for Opus: we never send FEC packets, and echoing
+      # useinbandfec=1 from the remote offer causes GStreamer to insert an
+      # rtpulpfecdec element in its receive pipeline which fails caps negotiation.
+      String.downcase(sdp_codec.mime_type) == "audio/opus" and offer_fmtp != nil ->
+        %{offer_fmtp | useinbandfec: false}
+
+      # H264 with level-asymmetry-allowed: per RFC 6184 the answerer may send at
+      # a different level than offered. Take the answerer's profile_level_id
+      # and packetization_mode so the wire fmtp matches what we will actually
+      # send. All other fmtp fields (sprop_parameter_sets, etc.) stay from the
+      # offer.
+      match?(%FMTP{}, offer_fmtp) and match?(%FMTP{}, answer_fmtp) and
+          h264_level_asymmetry_allowed?(answer_fmtp, offer_fmtp) ->
+        %{
+          offer_fmtp
+          | profile_level_id: answer_fmtp.profile_level_id,
+            packetization_mode: answer_fmtp.packetization_mode || offer_fmtp.packetization_mode,
+            level_asymmetry_allowed: true
+        }
+
+      true ->
+        offer_fmtp
+    end
   end
 
   # soft functions does not compare payload types
