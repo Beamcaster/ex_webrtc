@@ -472,6 +472,122 @@ defmodule ExWebRTC.PeerConnection.ConfigurationTest do
            } = h264_rtx
   end
 
+  describe "intersect_codecs/2 H264 fmtp merging" do
+    # GStreamer's whepclientsrc offers H264 with profile-level-id=42e016 (level
+    # 2.2) and no packetization-mode / level-asymmetry-allowed params. Our
+    # broadcaster sends FU-A (packetization-mode=1) at level 3.1. When the
+    # answerer config asserts level_asymmetry_allowed=true, the negotiated
+    # fmtp must reflect the answerer's level + mode so the wire SDP matches
+    # what we actually send.
+    test "merges answerer H264 fmtp when answerer asserts level-asymmetry-allowed" do
+      h264_42e01f_mode1_async = %RTPCodecParameters{
+        payload_type: 96,
+        mime_type: "video/H264",
+        clock_rate: 90_000,
+        sdp_fmtp_line: %FMTP{
+          pt: 96,
+          profile_level_id: 0x42E01F,
+          packetization_mode: 1,
+          level_asymmetry_allowed: true
+        }
+      }
+
+      og_config =
+        Configuration.from_options!(
+          controlling_process: self(),
+          video_codecs: [h264_42e01f_mode1_async],
+          features: []
+        )
+
+      sdp =
+        """
+        m=video 9 UDP/TLS/RTP/SAVPF 96
+        a=rtpmap:96 H264/90000
+        a=fmtp:96 profile-level-id=42e016
+        """
+        |> ExSDP.parse!()
+
+      config = Configuration.update(og_config, sdp)
+      video_mline = Enum.find(sdp.media, &(&1.type == :video))
+
+      assert [h264] = Configuration.intersect_codecs(config, video_mline)
+
+      assert %RTPCodecParameters{
+               mime_type: "video/H264",
+               sdp_fmtp_line: %FMTP{
+                 profile_level_id: 0x42E01F,
+                 packetization_mode: 1,
+                 level_asymmetry_allowed: true
+               }
+             } = h264
+    end
+
+    test "keeps offer H264 fmtp when neither side allows level asymmetry" do
+      h264_strict = %RTPCodecParameters{
+        payload_type: 96,
+        mime_type: "video/H264",
+        clock_rate: 90_000,
+        sdp_fmtp_line: %FMTP{
+          pt: 96,
+          profile_level_id: 0x42E016,
+          packetization_mode: 1
+        }
+      }
+
+      og_config =
+        Configuration.from_options!(
+          controlling_process: self(),
+          video_codecs: [h264_strict],
+          features: []
+        )
+
+      sdp =
+        """
+        m=video 9 UDP/TLS/RTP/SAVPF 96
+        a=rtpmap:96 H264/90000
+        a=fmtp:96 profile-level-id=42e016;packetization-mode=1
+        """
+        |> ExSDP.parse!()
+
+      config = Configuration.update(og_config, sdp)
+      video_mline = Enum.find(sdp.media, &(&1.type == :video))
+
+      assert [h264] = Configuration.intersect_codecs(config, video_mline)
+
+      assert %RTPCodecParameters{
+               sdp_fmtp_line: %FMTP{
+                 profile_level_id: 0x42E016,
+                 packetization_mode: 1
+               }
+             } = h264
+    end
+
+    test "still strips Opus useinbandfec (regression guard for the rewritten branch)" do
+      opus = %{@opus_codec | payload_type: 111}
+
+      og_config =
+        Configuration.from_options!(
+          controlling_process: self(),
+          audio_codecs: [opus],
+          features: []
+        )
+
+      sdp =
+        """
+        m=audio 9 UDP/TLS/RTP/SAVPF 111
+        a=rtpmap:111 opus/48000/2
+        a=fmtp:111 minptime=10;useinbandfec=1
+        """
+        |> ExSDP.parse!()
+
+      config = Configuration.update(og_config, sdp)
+      audio_mline = Enum.find(sdp.media, &(&1.type == :audio))
+
+      assert [%RTPCodecParameters{sdp_fmtp_line: %FMTP{useinbandfec: false}}] =
+               Configuration.intersect_codecs(config, audio_mline)
+    end
+  end
+
   test "intersect_extensions/2" do
     og_config =
       Configuration.from_options!(
