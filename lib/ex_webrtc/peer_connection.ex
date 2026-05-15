@@ -1113,11 +1113,28 @@ defmodule ExWebRTC.PeerConnection do
   def handle_call({:add_track, %MediaStreamTrack{kind: kind} = track}, _from, state) do
     # we ignore the condition that sender has never been used to send
 
+    # When add_track is called after set_remote_description (e.g. WHEP answerer
+    # flow), the local transceivers were created from the offer's recvonly
+    # m-lines. For multi-codec BUNDLE offers (one m-line per codec, as emitted
+    # by GStreamer whepclientsrc), several of those transceivers carry only
+    # secondary codecs (ulpfec/red/rtx) because the local config had no primary
+    # codec in common with that m-line. Picking the first `can_add_track?`
+    # transceiver would bind the track to a secondary-only slot and answer the
+    # m-line with `a=sendonly` carrying e.g. ulpfec alone — semantically null.
+    # Prefer transceivers with at least one primary codec; fall back to the
+    # first can_add_track? candidate for cases where transceivers carry no
+    # codecs yet (add_track before any SRD).
+    indexed = Enum.with_index(state.transceivers)
+
+    candidate =
+      Enum.find(indexed, fn {tr, _idx} ->
+        RTPTransceiver.can_add_track?(tr, kind) and
+          Enum.any?(tr.codecs, &primary_codec?/1)
+      end) ||
+        Enum.find(indexed, fn {tr, _idx} -> RTPTransceiver.can_add_track?(tr, kind) end)
+
     {transceivers, sender} =
-      state.transceivers
-      |> Enum.with_index()
-      |> Enum.find(fn {tr, _idx} -> RTPTransceiver.can_add_track?(tr, kind) end)
-      |> case do
+      case candidate do
         {tr, idx} ->
           tr = RTPTransceiver.add_track(tr, track)
           {List.replace_at(state.transceivers, idx, tr), tr.sender}
@@ -2350,7 +2367,7 @@ defmodule ExWebRTC.PeerConnection do
     # Note: in theory we should update transceiver codecs
     # after processing remote track but this shouldn't have any impact
     {idx, tr} =
-      case find_transceiver_from_remote(transceivers, mline) do
+      case find_transceiver_from_remote(transceivers, mline, config) do
         {idx, tr} -> {idx, RTPTransceiver.update(tr, mline, config)}
         nil -> {nil, RTPTransceiver.from_mline(mline, idx, ssrc, rtx_ssrc, config)}
       end
@@ -2374,19 +2391,46 @@ defmodule ExWebRTC.PeerConnection do
     end
   end
 
-  defp find_transceiver_from_remote(transceivers, mline) do
+  defp find_transceiver_from_remote(transceivers, mline, config) do
     {:mid, mid} = ExSDP.get_attribute(mline, :mid)
 
     case find_transceiver(transceivers, mid) do
       {idx, tr} -> {idx, tr}
-      nil -> find_associable_transceiver(transceivers, mline)
+      nil -> find_associable_transceiver(transceivers, mline, config)
     end
   end
 
-  defp find_associable_transceiver(transceivers, mline) do
-    transceivers
-    |> Enum.with_index(fn tr, idx -> {idx, tr} end)
-    |> Enum.find(fn {_idx, tr} -> RTPTransceiver.associable?(tr, mline) end)
+  # Multi-codec recvonly BUNDLE offers (one m-line per codec, as emitted by
+  # GStreamer whepclientsrc) require codec-aware m-line binding. A sendonly
+  # H264 track must not bind to a VP8 m-line just because it was first in
+  # offer order — that collapses the answer to ulpfec-only and marks the
+  # H264 m-line `a=inactive`. If the m-line has no primary-codec intersection
+  # with the local config, we refuse to bind a track to it and let the
+  # caller create a fresh recvonly transceiver from the m-line (which then
+  # answers `a=inactive`), leaving the existing sendable track free to bind
+  # to a later m-line whose codecs we can actually carry.
+  defp find_associable_transceiver(transceivers, mline, config) do
+    if mline_has_primary_intersection?(mline, config) do
+      transceivers
+      |> Enum.with_index(fn tr, idx -> {idx, tr} end)
+      |> Enum.find(fn {_idx, tr} -> RTPTransceiver.associable?(tr, mline) end)
+    end
+  end
+
+  defp mline_has_primary_intersection?(mline, config) do
+    config
+    |> Configuration.intersect_codecs(mline)
+    |> Enum.any?(&primary_codec?/1)
+  end
+
+  defp primary_codec?(%RTPCodecParameters{mime_type: mime}) do
+    mime = String.downcase(mime)
+
+    not (String.ends_with?(mime, "/rtx") or
+           String.ends_with?(mime, "/red") or
+           String.ends_with?(mime, "/ulpfec") or
+           String.ends_with?(mime, "/flexfec") or
+           String.ends_with?(mime, "/flexfec-03"))
   end
 
   # see W3C WebRTC 5.1.1
