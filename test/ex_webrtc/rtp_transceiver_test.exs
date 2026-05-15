@@ -75,14 +75,17 @@ defmodule ExWebRTC.RTPTransceiverTest do
 
       mline = RTPTransceiver.to_offer_mline(tr, @opts)
       ssrc_value = ssrc_msid_value(@stream_id, @track.id)
+      cname = "#{tr.sender.id}"
 
       assert [%ExSDP.Attribute.MSID{id: @stream_id}] =
                ExSDP.get_attributes(mline, ExSDP.Attribute.MSID)
 
       assert [] = ExSDP.get_attributes(mline, ExSDP.Attribute.SSRCGroup)
 
-      assert [%ExSDP.Attribute.SSRC{id: @ssrc, attribute: "msid", value: ^ssrc_value}] =
-               ExSDP.get_attributes(mline, ExSDP.Attribute.SSRC)
+      assert [
+               %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "cname", value: ^cname},
+               %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "msid", value: ^ssrc_value}
+             ] = ExSDP.get_attributes(mline, ExSDP.Attribute.SSRC)
     end
 
     test "with rtx" do
@@ -95,6 +98,7 @@ defmodule ExWebRTC.RTPTransceiverTest do
 
       mline = RTPTransceiver.to_offer_mline(tr, @opts)
       ssrc_value = ssrc_msid_value(@stream_id, @track.id)
+      cname = "#{tr.sender.id}"
 
       assert [%ExSDP.Attribute.MSID{id: @stream_id, app_data: @track.id}] ==
                ExSDP.get_attributes(mline, ExSDP.Attribute.MSID)
@@ -103,6 +107,8 @@ defmodule ExWebRTC.RTPTransceiverTest do
                ExSDP.get_attributes(mline, ExSDP.Attribute.SSRCGroup)
 
       assert [
+               %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "cname", value: ^cname},
+               %ExSDP.Attribute.SSRC{id: @rtx_ssrc, attribute: "cname", value: ^cname},
                %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "msid", value: ^ssrc_value},
                %ExSDP.Attribute.SSRC{id: @rtx_ssrc, attribute: "msid", value: ^ssrc_value}
              ] = ExSDP.get_attributes(mline, ExSDP.Attribute.SSRC)
@@ -119,6 +125,7 @@ defmodule ExWebRTC.RTPTransceiverTest do
         )
 
       mline = RTPTransceiver.to_offer_mline(tr, @opts)
+      cname = "#{tr.sender.id}"
 
       assert [%ExSDP.Attribute.MSID{id: "-", app_data: track.id}] ==
                ExSDP.get_attributes(mline, ExSDP.Attribute.MSID)
@@ -127,6 +134,8 @@ defmodule ExWebRTC.RTPTransceiverTest do
                ExSDP.get_attributes(mline, ExSDP.Attribute.SSRCGroup)
 
       assert [
+               %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "cname", value: cname},
+               %ExSDP.Attribute.SSRC{id: @rtx_ssrc, attribute: "cname", value: cname},
                %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "msid", value: "- #{track.id}"},
                %ExSDP.Attribute.SSRC{id: @rtx_ssrc, attribute: "msid", value: "- #{track.id}"}
              ] == ExSDP.get_attributes(mline, ExSDP.Attribute.SSRC)
@@ -149,6 +158,7 @@ defmodule ExWebRTC.RTPTransceiverTest do
 
       ssrc1_value = ssrc_msid_value(s1_id, track.id)
       ssrc2_value = ssrc_msid_value(s2_id, track.id)
+      cname = "#{tr.sender.id}"
 
       assert [
                %ExSDP.Attribute.MSID{id: s1_id, app_data: track.id},
@@ -159,6 +169,8 @@ defmodule ExWebRTC.RTPTransceiverTest do
                ExSDP.get_attributes(mline, ExSDP.Attribute.SSRCGroup)
 
       assert [
+               %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "cname", value: cname},
+               %ExSDP.Attribute.SSRC{id: @rtx_ssrc, attribute: "cname", value: cname},
                %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "msid", value: ssrc1_value},
                %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "msid", value: ssrc2_value},
                %ExSDP.Attribute.SSRC{id: @rtx_ssrc, attribute: "msid", value: ssrc1_value},
@@ -195,11 +207,14 @@ defmodule ExWebRTC.RTPTransceiverTest do
         )
 
       mline = RTPTransceiver.to_offer_mline(tr, @opts)
+      cname = "#{tr.sender.id}"
 
       assert [%ExSDP.Attribute.MSID{id: "-", app_data: tr.sender.id}] ==
                ExSDP.get_attributes(mline, ExSDP.Attribute.MSID)
 
       assert [
+               %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "cname", value: cname},
+               %ExSDP.Attribute.SSRC{id: @rtx_ssrc, attribute: "cname", value: cname},
                %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "msid", value: "- #{tr.sender.id}"},
                %ExSDP.Attribute.SSRC{id: @rtx_ssrc, attribute: "msid", value: "- #{tr.sender.id}"}
              ] == ExSDP.get_attributes(mline, ExSDP.Attribute.SSRC)
@@ -208,13 +223,19 @@ defmodule ExWebRTC.RTPTransceiverTest do
 
   defp test_sender_attrs_present(tr) do
     mline = RTPTransceiver.to_offer_mline(tr, @opts)
+    cname = "#{tr.sender.id}"
 
     # Assert rtp sender attributes are present.
     assert [%ExSDP.Attribute.MSID{}] = ExSDP.get_attributes(mline, ExSDP.Attribute.MSID)
     assert [%ExSDP.Attribute.SSRCGroup{}] = ExSDP.get_attributes(mline, ExSDP.Attribute.SSRCGroup)
 
-    assert [%ExSDP.Attribute.SSRC{}, %ExSDP.Attribute.SSRC{}] =
-             ExSDP.get_attributes(mline, ExSDP.Attribute.SSRC)
+    # SSRC attrs: per-SSRC cname (RFC 5576) prepended to msid attrs.
+    assert [
+             %ExSDP.Attribute.SSRC{id: @ssrc, attribute: "cname", value: ^cname},
+             %ExSDP.Attribute.SSRC{id: @rtx_ssrc, attribute: "cname", value: ^cname},
+             %ExSDP.Attribute.SSRC{attribute: "msid"},
+             %ExSDP.Attribute.SSRC{attribute: "msid"}
+           ] = ExSDP.get_attributes(mline, ExSDP.Attribute.SSRC)
   end
 
   defp test_sender_attrs_not_present(tr) do

@@ -2614,6 +2614,17 @@ defmodule ExWebRTC.PeerConnection do
     end
   end
 
+  # Bring up SCTP once negotiation has completed (an answer exists on either
+  # side) AND we are the DTLS-active peer. RFC 8841 §6 mandates that the DTLS
+  # client (active side) initiates the SCTP association; if both peers call
+  # connect/1, both send INIT and the association fails.
+  # SCTPTransport tags id_type as :even when set_role(_, :active) is called
+  # (per RFC 8832), which we use here as a stable "are we the active side?"
+  # check. Master's previous logic gated only on `current_remote_desc ==
+  # answer`, implicitly assuming the offerer is always DTLS-active; the DTLS
+  # role rewrite in create_answer means we can now be DTLS-active while being
+  # the answerer, in which case the data channel would never come up without
+  # firing on the local-answer path too.
   defp maybe_connect_sctp(state) do
     answer =
       case state do
@@ -2624,8 +2635,9 @@ defmodule ExWebRTC.PeerConnection do
 
     has_channel? = answer != nil and Enum.any?(answer.media, &SDPUtils.data_channel?(&1))
     connected? = state.dtls_state == :connected
+    sctp_active? = Map.get(state.sctp_transport, :id_type) == :even
 
-    if has_channel? and connected? do
+    if has_channel? and connected? and sctp_active? do
       {events, sctp_transport} = SCTPTransport.connect(state.sctp_transport)
       handle_sctp_events(events, state)
       %{state | sctp_transport: sctp_transport}

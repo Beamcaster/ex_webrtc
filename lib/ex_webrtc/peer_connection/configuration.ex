@@ -789,7 +789,7 @@ defmodule ExWebRTC.PeerConnection.Configuration do
     # matching logic as fmtp_equal_soft? so that intersect_codecs (which uses
     # the strict codec_equal?) also accepts H264 with different level bytes.
     if h264_level_asymmetry_allowed?(fmtp1, fmtp2) do
-      h264_profile_matches?(fmtp1.profile_level_id, fmtp2.profile_level_id)
+      h264_profile_matches?(fmtp1, fmtp2)
     else
       fmtp1 == fmtp2
     end
@@ -804,9 +804,11 @@ defmodule ExWebRTC.PeerConnection.Configuration do
 
     # RFC 6184: when level-asymmetry-allowed=1, the level byte of
     # profile-level-id may differ between offer and answer.
-    # Match only on the upper 2 bytes (profile_idc + constraint flags).
+    # Match only on the upper 2 bytes (profile_idc + constraint flags),
+    # but still require matching packetization_mode — modes 0/1/2 are
+    # different RTP payload formats and must not be conflated.
     if h264_level_asymmetry_allowed?(fmtp1, fmtp2) do
-      h264_profile_matches?(fmtp1.profile_level_id, fmtp2.profile_level_id)
+      h264_profile_matches?(fmtp1, fmtp2)
     else
       fmtp1 == fmtp2
     end
@@ -825,9 +827,23 @@ defmodule ExWebRTC.PeerConnection.Configuration do
       (fmtp1.level_asymmetry_allowed == true or fmtp2.level_asymmetry_allowed == true)
   end
 
-  # Compare only profile_idc (bits 23-16) + constraint_set_flags (bits 15-8),
-  # ignoring the level_idc (bits 7-0).
-  defp h264_profile_matches?(id1, id2), do: id1 >>> 8 == id2 >>> 8
+  # Compare profile_idc (bits 23-16) + constraint_set_flags (bits 15-8) of
+  # profile-level-id, ignoring level_idc (bits 7-0). Packetization mode must
+  # also be compatible: modes 0/1/2 define different RTP payload formats
+  # (RFC 6184 §6) so an explicit mismatch fails, but an unspecified
+  # packetization_mode on either side is treated as a wildcard so peers
+  # (e.g. GStreamer whepclientsrc) that omit it from their fmtp still
+  # negotiate against our explicit mode. The chosen mode is then taken from
+  # the answerer's config in negotiated_fmtp/2.
+  defp h264_profile_matches?(fmtp1, fmtp2) do
+    fmtp1.profile_level_id >>> 8 == fmtp2.profile_level_id >>> 8 and
+      h264_modes_compatible?(fmtp1.packetization_mode, fmtp2.packetization_mode)
+  end
+
+  defp h264_modes_compatible?(nil, _), do: true
+  defp h264_modes_compatible?(_, nil), do: true
+  defp h264_modes_compatible?(m, m), do: true
+  defp h264_modes_compatible?(_, _), do: false
 
   @doc false
   @spec intersect_extensions(t(), ExSDP.Media.t()) :: [Extmap.t()]
