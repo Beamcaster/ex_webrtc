@@ -145,6 +145,59 @@ defmodule ExWebRTC.PeerConnection.ConfigurationTest do
       end)
     end
 
+    test "does not generate RTX for FEC codecs" do
+      video_codecs = [
+        %{@h264_codec | payload_type: 100},
+        %RTPCodecParameters{payload_type: 101, mime_type: "video/red", clock_rate: 90_000},
+        %RTPCodecParameters{payload_type: 102, mime_type: "video/ULPFEC", clock_rate: 90_000},
+        %RTPCodecParameters{payload_type: 103, mime_type: "video/FlexFEC", clock_rate: 90_000},
+        %RTPCodecParameters{
+          payload_type: 104,
+          mime_type: "VIDEO/FLEXFEC-03",
+          clock_rate: 90_000
+        }
+      ]
+
+      config =
+        Configuration.from_options!(
+          controlling_process: self(),
+          video_codecs: video_codecs,
+          rtcp_feedbacks: [],
+          features: [:inbound_rtx, :outbound_rtx]
+        )
+
+      assert Enum.map(Enum.take(config.video_codecs, 5), &{&1.payload_type, &1.mime_type}) ==
+               Enum.map(video_codecs, &{&1.payload_type, &1.mime_type})
+
+      assert [h264_rtx, red_rtx] = Enum.drop(config.video_codecs, 5)
+      assert h264_rtx.mime_type == "video/rtx"
+      assert h264_rtx.sdp_fmtp_line.apt == 100
+      assert red_rtx.mime_type == "video/rtx"
+      assert red_rtx.sdp_fmtp_line.apt == 101
+    end
+
+    test "does not duplicate explicitly configured RTX codecs" do
+      explicit_rtx = %{
+        @rtx
+        | payload_type: 101,
+          mime_type: "video/RTX",
+          clock_rate: 90_000,
+          sdp_fmtp_line: %FMTP{pt: 101, apt: 100}
+      }
+
+      config =
+        Configuration.from_options!(
+          controlling_process: self(),
+          video_codecs: [%{@h264_codec | payload_type: 100}, explicit_rtx],
+          rtcp_feedbacks: [],
+          features: [:inbound_rtx, :outbound_rtx]
+        )
+
+      assert [h264, ^explicit_rtx] = config.video_codecs
+      assert Enum.any?(h264.rtcp_fbs, &(&1.feedback_type == :nack))
+      assert explicit_rtx.rtcp_fbs == []
+    end
+
     test "with defaults" do
       config = Configuration.from_options!(controlling_process: self())
 
