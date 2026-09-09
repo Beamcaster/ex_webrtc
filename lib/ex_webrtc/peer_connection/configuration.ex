@@ -15,6 +15,7 @@ defmodule ExWebRTC.PeerConnection.Configuration do
   @twcc_uri "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
   @rid_uri "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id"
   @rrid_uri "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id"
+  @rtx_ineligible_mime_types ~w(video/ulpfec video/flexfec video/flexfec-03)
 
   @default_codec_params_opus %RTPCodecParameters{
     payload_type: 111,
@@ -409,7 +410,7 @@ defmodule ExWebRTC.PeerConnection.Configuration do
 
     {rtxs, _} =
       video_codecs
-      |> Enum.reject(&rtx?/1)
+      |> Enum.filter(&rtx_eligible?/1)
       |> Enum.flat_map_reduce(free_pts, fn codec, pts ->
         if has_rtx?(codec, video_codecs) do
           {[], pts}
@@ -488,7 +489,12 @@ defmodule ExWebRTC.PeerConnection.Configuration do
     end
   end
 
-  defp rtx?(codec), do: String.ends_with?(codec.mime_type, "/rtx")
+  defp rtx?(codec), do: String.ends_with?(String.downcase(codec.mime_type), "/rtx")
+
+  defp rtx_eligible?(codec) do
+    not rtx?(codec) and
+      String.downcase(codec.mime_type) not in @rtx_ineligible_mime_types
+  end
 
   defp has_rtx?(codec, codecs) do
     Enum.any?(codecs, fn maybe_rtx ->
