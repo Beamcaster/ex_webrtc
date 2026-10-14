@@ -303,7 +303,13 @@ defmodule ExWebRTC.DTLSTransport do
   end
 
   @impl true
-  def handle_call(:close, _from, %{state: :closed} = state) do
+  def handle_call(:close, _from, %{dtls_state: :closed} = state) do
+    {:reply, :ok, state}
+  end
+
+  # DTLS was never started (PC closed before ICE connected), so there is nothing to close
+  @impl true
+  def handle_call(:close, _from, %{dtls: nil} = state) do
     {:reply, :ok, state}
   end
 
