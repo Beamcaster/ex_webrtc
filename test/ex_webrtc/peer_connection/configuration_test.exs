@@ -526,6 +526,37 @@ defmodule ExWebRTC.PeerConnection.ConfigurationTest do
            } = h264_rtx
   end
 
+  test "intersect_codecs/2 orders codecs by the m= line payload-type list" do
+    og_config =
+      Configuration.from_options!(
+        controlling_process: self(),
+        video_codecs: [%{@vp8_codec | payload_type: 96}, %{@h264_codec | payload_type: 102}],
+        features: [:inbound_rtx]
+      )
+
+    # Chrome lists rtpmaps VP8-first; an H264-preferring client reorders only the m= line.
+    sdp =
+      """
+      m=video 9 UDP/TLS/RTP/SAVPF 102 103 96 97
+      a=rtpmap:96 VP8/90000
+      a=rtpmap:97 rtx/90000
+      a=fmtp:97 apt=96
+      a=rtpmap:102 H264/90000
+      a=fmtp:102 profile-level-id=42e01f;packetization-mode=1;level-asymmetry-allowed=1
+      a=rtpmap:103 rtx/90000
+      a=fmtp:103 apt=102
+      """
+      |> ExSDP.parse!()
+
+    config = Configuration.update(og_config, sdp)
+    [video_mline] = sdp.media
+
+    assert ["video/H264", "video/rtx", "video/VP8", "video/rtx"] =
+             config
+             |> Configuration.intersect_codecs(video_mline)
+             |> Enum.map(& &1.mime_type)
+  end
+
   describe "intersect_codecs/2 H264 fmtp merging" do
     # GStreamer's whepclientsrc offers H264 with profile-level-id=42e016 (level
     # 2.2) and no packetization-mode / level-asymmetry-allowed params. Our
