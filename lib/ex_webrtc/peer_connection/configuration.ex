@@ -708,6 +708,7 @@ defmodule ExWebRTC.PeerConnection.Configuration do
 
     mline
     |> SDPUtils.get_rtp_codec_parameters()
+    |> by_mline_preference(mline)
     |> Enum.flat_map(fn %RTPCodecParameters{} = sdp_codec ->
       codecs
       |> Enum.find(&codec_equal?(&1, sdp_codec))
@@ -724,6 +725,16 @@ defmodule ExWebRTC.PeerConnection.Configuration do
       end
     end)
   end
+
+  # The offerer's codec preference is the payload type order of the m= line
+  # (RFC 3264 §5.1), not the order of its a=rtpmap attributes. The sort is stable:
+  # payload types missing from the m= line keep their relative order.
+  defp by_mline_preference(sdp_codecs, %ExSDP.Media{fmt: fmt}) when is_list(fmt) do
+    rank = fmt |> Enum.with_index() |> Map.new()
+    Enum.sort_by(sdp_codecs, &Map.get(rank, &1.payload_type, map_size(rank)))
+  end
+
+  defp by_mline_preference(sdp_codecs, _mline), do: sdp_codecs
 
   # Build the negotiated sdp_fmtp_line for one intersected codec.
   # `sdp_codec` carries the offerer's fmtp; `other` carries the answerer's.
