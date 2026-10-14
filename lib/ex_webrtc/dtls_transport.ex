@@ -311,7 +311,7 @@ defmodule ExWebRTC.DTLSTransport do
   end
 
   @impl true
-  def handle_call(:close, _from, %{state: :closed} = state) do
+  def handle_call(:close, _from, %{dtls_state: :closed} = state) do
     {:reply, :ok, state}
   end
 
