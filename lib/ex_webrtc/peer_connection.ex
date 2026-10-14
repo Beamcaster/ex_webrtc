@@ -1667,56 +1667,18 @@ defmodule ExWebRTC.PeerConnection do
   end
 
   @impl true
-  def handle_info(
-        {:dtls_transport, _pid, {:rtp, data}},
-        %{twcc_recv_log: %TWCCRecvLog{} = twcc_recv_log} = state
-      ) do
-    with {:ok, packet} <- ExRTP.Packet.decode(data),
-         {:ok, mid, demuxer} <- Demuxer.demux_packet(state.demuxer, packet),
-         {idx, t} <- find_transceiver(state.transceivers, mid) do
-      # id == nil means we either did not negotiate TWCC, or it was turned off
-
-      twcc_recv_log =
-        with id when id != nil <- state.twcc_extension_id,
-             {:ok, raw_ext} <- ExRTP.Packet.fetch_extension(packet, id),
-             {:ok, %{sequence_number: seq_no}} <- ExRTP.Packet.Extension.TWCC.from_raw(raw_ext) do
-          # we always update the ssrc's for the one's from the latest packet
-          # although this is not a necessity, the feedbacks are transport-wide
-          %{
-            twcc_recv_log
-            | media_ssrc: packet.ssrc,
-              sender_ssrc: t.sender.ssrc
-          }
-          |> TWCCRecvLog.record_packet(seq_no)
-        else
-          _other -> twcc_recv_log
-        end
-
-      transceivers =
-        case RTPTransceiver.receive_packet(t, packet, byte_size(data)) do
-          {:ok, {rid, packet}, t} ->
-            notify(state.owner, {:rtp, t.receiver.track.id, rid, packet})
-            List.replace_at(state.transceivers, idx, t)
-
-          {:error, t} ->
-            List.replace_at(state.transceivers, idx, t)
-        end
-
-      state = %{
-        state
-        | demuxer: demuxer,
-          transceivers: transceivers,
-          twcc_recv_log: twcc_recv_log
-      }
-
-      {:noreply, state}
-    else
-      :error ->
-        Logger.warning("Unable to demux RTP packet")
-        {:noreply, state}
+  def handle_info({:dtls_transport, _pid, {:rtp, data}}, state) do
+    case ExRTP.Packet.decode(data) do
+      {:ok, packet} ->
+        # TWCC is transport-wide: record every packet that carries the extension,
+        # including packets that cannot be demuxed (e.g. padding-only bandwidth
+        # probes on SSRCs without a learned mid/rid). Otherwise the sender sees
+        # them as lost and its bandwidth estimate does not ramp up.
+        state = %{state | twcc_recv_log: record_twcc(state, packet)}
+        handle_rtp_packet(packet, data, state)
 
       {:error, reason} ->
-        Logger.warning("Unable to handle RTP packet, reason: #{inspect(reason)}")
+        Logger.warning("Unable to decode RTP packet, reason: #{inspect(reason)}")
         {:noreply, state}
     end
   end
@@ -2459,6 +2421,51 @@ defmodule ExWebRTC.PeerConnection do
     transceivers
     |> Enum.with_index(fn tr, idx -> {idx, tr} end)
     |> Enum.find(fn {_idx, tr} -> tr.mid == mid end)
+  end
+
+  # id == nil means we either did not negotiate TWCC, or it was turned off
+  defp record_twcc(state, packet) do
+    with id when id != nil <- state.twcc_extension_id,
+         {:ok, raw_ext} <- ExRTP.Packet.fetch_extension(packet, id),
+         {:ok, %{sequence_number: seq_no}} <- ExRTP.Packet.Extension.TWCC.from_raw(raw_ext) do
+      # Feedbacks are transport-wide; the media ssrc is informational, so the
+      # latest packet's ssrc is good enough (matches prior behavior).
+      %{state.twcc_recv_log | media_ssrc: packet.ssrc}
+      |> TWCCRecvLog.record_packet(seq_no)
+    else
+      _other -> state.twcc_recv_log
+    end
+  end
+
+  defp handle_rtp_packet(packet, data, state) do
+    with {:ok, mid, demuxer} <- Demuxer.demux_packet(state.demuxer, packet),
+         {idx, t} <- find_transceiver(state.transceivers, mid) do
+      # Keep the sender ssrc on the receive log current for feedback encoding.
+      twcc_recv_log = %{state.twcc_recv_log | sender_ssrc: t.sender.ssrc}
+
+      transceivers =
+        case RTPTransceiver.receive_packet(t, packet, byte_size(data)) do
+          {:ok, {rid, packet}, t} ->
+            notify(state.owner, {:rtp, t.receiver.track.id, rid, packet})
+            List.replace_at(state.transceivers, idx, t)
+
+          {:error, t} ->
+            List.replace_at(state.transceivers, idx, t)
+        end
+
+      state = %{
+        state
+        | demuxer: demuxer,
+          transceivers: transceivers,
+          twcc_recv_log: twcc_recv_log
+      }
+
+      {:noreply, state}
+    else
+      :error ->
+        Logger.warning("Unable to demux RTP packet")
+        {:noreply, state}
+    end
   end
 
   defp find_next_mid(state) do
