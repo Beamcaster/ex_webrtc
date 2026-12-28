@@ -3,6 +3,7 @@ defmodule ExWebRTC.RTP.MungerTest do
 
   alias ExRTP.Packet
   alias ExWebRTC.RTP.Munger
+  alias ExWebRTC.RTP.VP8
 
   @max_sn 0xFFFF
   @max_ts 0xFFFFFFFF
@@ -131,6 +132,52 @@ defmodule ExWebRTC.RTP.MungerTest do
     l3_packet = %{@packet | sequence_number: 50_001, timestamp: 96_511}
     {packet, _munger} = Munger.munge(munger, l3_packet)
     assert packet.timestamp == ts + 500
+  end
+
+  test "does not change the first packets when the encoding is updated before them" do
+    munger = :h264 |> Munger.new(@clock_rate) |> Munger.update()
+
+    # packets of the same frame must keep the same timestamp
+    l1_packet = %{@packet | sequence_number: 100, timestamp: 5000}
+    {^l1_packet, munger} = Munger.munge(munger, l1_packet)
+
+    l1_packet = %{@packet | sequence_number: 101, timestamp: 5000}
+    {^l1_packet, munger} = Munger.munge(munger, l1_packet)
+
+    l1_packet = %{@packet | sequence_number: 102, timestamp: 8000}
+    {^l1_packet, munger} = Munger.munge(munger, l1_packet)
+
+    munger = Munger.update(munger)
+
+    l2_packet = %{@packet | sequence_number: 20_001, timestamp: 30}
+    {packet, _munger} = Munger.munge(munger, l2_packet)
+    assert packet.sequence_number == 103
+    assert packet.timestamp in 8001..9000
+  end
+
+  test "does not change the first VP8 frame when the encoding is updated before it" do
+    munger = :vp8 |> Munger.new(@clock_rate) |> Munger.update()
+
+    # packets of the same frame must keep the same timestamp and VP8 descriptor indexes
+    for {sequence_number, s} <- [{100, 1}, {101, 0}, {102, 0}], reduce: munger do
+      munger ->
+        payload =
+          VP8.Payload.serialize(%VP8.Payload{
+            n: 0,
+            s: s,
+            pid: 0,
+            picture_id: 14_617,
+            tl0picidx: 19,
+            tid: 0,
+            y: 1,
+            keyidx: 28,
+            payload: <<0, 1, 2, 3>>
+          })
+
+        packet = Packet.new(payload, sequence_number: sequence_number, timestamp: 5000)
+        assert {^packet, munger} = Munger.munge(munger, packet)
+        munger
+    end
   end
 
   test "handles input timestamp rollover" do
