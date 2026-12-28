@@ -117,6 +117,8 @@ defmodule ExWebRTC.RTP.Munger do
   @spec munge(t(), Packet.t()) :: {Packet.t(), t()}
   def munge(%__MODULE__{rtp_sn: nil} = munger, %Packet{} = packet) do
     # first packet ever munged
+    # there is no previous encoding to continue, so a pending update must not
+    # apply to the next packet, which may belong to the same frame
     vp8_munger = munger.vp8_munger && VP8.Munger.init(munger.vp8_munger, packet.payload)
 
     munger = %{
@@ -124,6 +126,7 @@ defmodule ExWebRTC.RTP.Munger do
       | rtp_sn: packet.sequence_number,
         rtp_ts: packet.timestamp,
         wc_ts: get_wc_ts(packet),
+        update?: false,
         vp8_munger: vp8_munger
     }
 
